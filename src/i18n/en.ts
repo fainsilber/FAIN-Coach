@@ -87,6 +87,13 @@ export const en = {
   'garmin.disconnect': 'Disconnect Garmin',
   'garmin.noneFound': 'No runs found in that date range.',
   'garmin.failed': 'Could not reach Garmin. Please try again.',
+  'garmin.claudeTitle': 'Use with Claude',
+  'garmin.claudeHelp':
+    'Let Claude read your Garmin runs. In Claude, add a custom connector with this address, then paste your link code on the page that opens. Your run data will be sent to Claude.',
+  'garmin.copyUrl': 'Copy address',
+  'garmin.copyCode': 'Copy link code',
+  'garmin.copied': 'Copied',
+  'garmin.copyFailed': 'Could not copy. Please try again.',
 
   // Stat labels
   'stat.distance': 'Distance',

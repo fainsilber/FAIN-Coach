@@ -67,4 +67,5 @@ Longer-term items live in [docs/dev-plan.md §16](docs/dev-plan.md), notably a G
 
 - [Product Requirements (PRD v1.7)](docs/PRD.md)
 - [Development Plan v3.7](docs/dev-plan.md) — locked decisions, schema, sprint outcomes, open risks
+- [Use your Garmin runs in Claude](docs/claude-mcp.md) — connect Claude to the Worker's MCP server
 - [Connect your Garmin account](docs/connect-garmin.md) — step-by-step, Windows/macOS/Linux, no assumed background

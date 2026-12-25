@@ -10,6 +10,7 @@ import {
   isGarminImportAvailable,
   listActivities,
   looksLikeLinkCode,
+  MCP_SERVER_URL,
   setLinkCode,
   type GarminActivity,
 } from '@/lib/garminLink';
@@ -33,6 +34,52 @@ import { markDuplicates, parseImportCandidate, type ImportCandidate } from '@/li
 
 function isoDaysAgo(days: number): string {
   return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+}
+
+/** How to give Claude the same runs, over the Worker's MCP server. */
+function UseWithClaude({ linkCode }: { linkCode: string }) {
+  const { t } = useI18n();
+  const [status, setStatus] = useState<string>();
+
+  async function copy(value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setStatus(t('garmin.copied'));
+    } catch {
+      setStatus(t('garmin.copyFailed'));
+    }
+  }
+
+  return (
+    <details className="text-sm">
+      <summary className="cursor-pointer">{t('garmin.claudeTitle')}</summary>
+      <div className="mt-2 space-y-2">
+        <p className="text-muted-foreground">{t('garmin.claudeHelp')}</p>
+        <p dir="ltr" className="break-all text-start font-mono text-xs">
+          {MCP_SERVER_URL}
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void copy(MCP_SERVER_URL)}
+            className="rounded-md border px-3 py-1.5"
+          >
+            {t('garmin.copyUrl')}
+          </button>
+          <button
+            type="button"
+            onClick={() => void copy(linkCode)}
+            className="rounded-md border px-3 py-1.5"
+          >
+            {t('garmin.copyCode')}
+          </button>
+          <span role="status" className="text-xs text-muted-foreground">
+            {status}
+          </span>
+        </div>
+      </div>
+    </details>
+  );
 }
 
 export function GarminImport({
@@ -225,6 +272,7 @@ export function GarminImport({
               {t('garmin.fetchLast')}
             </button>
           </div>
+          <UseWithClaude linkCode={linkCode} />
           <button
             type="button"
             onClick={() => void handleDisconnect()}
