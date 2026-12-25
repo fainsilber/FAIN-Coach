@@ -1,7 +1,12 @@
+// @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import worker, { type Env } from './index';
+import workerModule, { type Env } from './index';
 import { linkKeyFor, type GarminTokens } from './garminTokens';
-import type { KVNamespace } from './workers';
+import { readLink } from './garminClient';
+import { fakeKV } from './testing/fakeKV';
+
+const ctx = { waitUntil() {}, passThroughOnException() {}, props: {} } as unknown as ExecutionContext;
+const worker = { fetch: (r: Request, e: Env) => workerModule.fetch(r, e, ctx) };
 
 function jwtWithExp(exp: number): string {
   return `h.${btoa(JSON.stringify({ exp })).replace(/=+$/, '')}.s`;
@@ -15,20 +20,6 @@ function tokens(exp = FAR_FUTURE): GarminTokens {
     di_token: jwtWithExp(exp),
     di_refresh_token: 'refresh-abc',
     di_client_id: 'GARMIN_ANDROID',
-  };
-}
-
-function fakeKV(): KVNamespace & { store: Map<string, string> } {
-  const store = new Map<string, string>();
-  return {
-    store,
-    get: (async (key: string, type: string) => {
-      const raw = store.get(key);
-      if (raw === undefined) return null;
-      return type === 'json' ? JSON.parse(raw) : raw;
-    }) as KVNamespace['get'],
-    put: async (key: string, value: string) => void store.set(key, value),
-    delete: async (key: string) => void store.delete(key),
   };
 }
 
@@ -78,6 +69,13 @@ describe('POST /api/garmin/link', () => {
       env,
     );
     expect(res.status).toBe(400);
+    expect(env.GARMIN_LINKS.store.size).toBe(0);
+  });
+
+  it('rejects an oversized body without storing it', async () => {
+    const body = JSON.stringify({ tokens: { ...tokens(), di_token: 'x'.repeat(40_000) } });
+    const res = await worker.fetch(req('/api/garmin/link', { method: 'POST', body }), env);
+    expect(res.status).toBe(413);
     expect(env.GARMIN_LINKS.store.size).toBe(0);
   });
 
@@ -197,7 +195,7 @@ describe('token refresh', () => {
     expect(res.status).toBe(200);
     expect(calledUrl(0)).toContain('diauth.garmin.com');
 
-    const stored = JSON.parse(env.GARMIN_LINKS.store.get(await linkKeyFor(code))!);
+    const stored = (await readLink(env.GARMIN_LINKS, code))!;
     expect(stored.tokens.di_refresh_token).toBe('rotated');
     expect(stored.tokens.di_token).not.toBe(jwtWithExp(ALREADY_EXPIRED));
   });
@@ -235,6 +233,15 @@ describe('DELETE /api/garmin/link (FR-9.6)', () => {
       env,
     );
     expect(after.status).toBe(401);
+  });
+});
+
+describe('disconnecting with a dead Garmin session', () => {
+  it('still works, without calling Garmin', async () => {
+    const code = await makeLink(ALREADY_EXPIRED);
+    const res = await worker.fetch(req('/api/garmin/link', { method: 'DELETE', headers: auth(code) }), env);
+    expect(res.status).toBe(200);
+    expect(garmin).not.toHaveBeenCalled();
   });
 });
 
