@@ -72,6 +72,13 @@ describe('POST /api/garmin/link', () => {
     expect(env.GARMIN_LINKS.store.size).toBe(0);
   });
 
+  it('rejects an oversized body without storing it', async () => {
+    const body = JSON.stringify({ tokens: { ...tokens(), di_token: 'x'.repeat(40_000) } });
+    const res = await worker.fetch(req('/api/garmin/link', { method: 'POST', body }), env);
+    expect(res.status).toBe(413);
+    expect(env.GARMIN_LINKS.store.size).toBe(0);
+  });
+
   it('rejects a non-JSON body', async () => {
     const res = await worker.fetch(
       req('/api/garmin/link', { method: 'POST', body: 'not json' }),
@@ -226,6 +233,15 @@ describe('DELETE /api/garmin/link (FR-9.6)', () => {
       env,
     );
     expect(after.status).toBe(401);
+  });
+});
+
+describe('disconnecting with a dead Garmin session', () => {
+  it('still works, without calling Garmin', async () => {
+    const code = await makeLink(ALREADY_EXPIRED);
+    const res = await worker.fetch(req('/api/garmin/link', { method: 'DELETE', headers: auth(code) }), env);
+    expect(res.status).toBe(200);
+    expect(garmin).not.toHaveBeenCalled();
   });
 });
 

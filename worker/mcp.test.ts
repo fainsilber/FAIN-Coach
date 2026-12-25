@@ -5,7 +5,7 @@ import { escapeHtml } from './consentPage';
 import { readLink, saveLink } from './garminClient';
 import { linkKeyFor } from './garminTokens';
 import worker, { type Env } from './index';
-import { pacePerKm, toLaps, toRun } from './mcpTools';
+import { pacePerKm, summarizeWeeks, toLaps, toRun } from './mcpTools';
 import { isAllowedRedirect } from './oauth';
 import { fakeKV } from './testing/fakeKV';
 
@@ -35,14 +35,14 @@ afterEach(() => vi.unstubAllGlobals());
 const send = (path: string, init?: RequestInit) =>
   worker.fetch(new Request(`${ORIGIN}${path}`, { redirect: 'manual', ...init }), env, ctx);
 
-async function register(redirect = CALLBACK): Promise<Response> {
+async function register(redirect = CALLBACK, authMethod = 'none'): Promise<Response> {
   return send('/oauth/register', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       client_name: '<script>alert(1)</script>',
       redirect_uris: [redirect],
-      token_endpoint_auth_method: 'none',
+      token_endpoint_auth_method: authMethod,
     }),
   });
 }
@@ -73,9 +73,9 @@ async function submit(url: string, fields: Record<string, string>): Promise<Resp
   });
 }
 
-async function signIn(): Promise<string> {
+async function signIn(linkCode = CODE): Promise<string> {
   const url = await authorizeUrl();
-  const res = await submit(url, { decision: 'approve', linkCode: CODE });
+  const res = await submit(url, { decision: 'approve', linkCode });
   expect(res.status).toBe(302);
   const redirect = new URL(res.headers.get('Location')!);
   expect(redirect.origin + redirect.pathname).toBe(CALLBACK);
@@ -194,9 +194,35 @@ describe('consent page', () => {
     expect(res.headers.get('Location')).toContain('error=access_denied');
   });
 
-  it('refuses sign-in without PKCE', async () => {
-    const res = await send((await authorizeUrl()).replace(/&code_challenge[^&]*/g, ''));
-    expect(res.headers.get('Location') ?? (await res.text())).toMatch(/error|PKCE/);
+  it('refuses sign-in without PKCE, even from a client that holds a secret', async () => {
+    const withoutPkce = (url: string) => url.replace(/&code_challenge[^&]*/g, '');
+    const open = await send(withoutPkce(await authorizeUrl()));
+    expect(open.headers.get('Location')).toContain('error=invalid_request');
+
+    const reg = await register(CALLBACK, 'client_secret_post');
+    const { client_id } = (await reg.json()) as { client_id: string };
+    const secret = await send(withoutPkce(await authorizeUrl({ client_id })));
+    expect(secret.status).toBe(400);
+    expect(await secret.text()).toContain('PKCE');
+  });
+
+  it('never redirects to a site the client did not register', async () => {
+    const res = await send(await authorizeUrl({ redirect_uri: 'https://evil.example/cb' }));
+    expect(res.status).toBe(400);
+    expect(res.headers.get('Location')).toBeNull();
+  });
+
+  it('rechecks the allowlist for a client that is already stored', async () => {
+    // As if it was registered before the allowlist was tightened.
+    const { client_id } = (await (await register()).json()) as { client_id: string };
+    const key = `client:${client_id}`;
+    const evil = 'https://evil.example/cb';
+    env.OAUTH_KV.store.set(key, env.OAUTH_KV.store.get(key)!.replaceAll(CALLBACK, evil));
+    for (const response_type of ['code', 'token']) {
+      const res = await send(await authorizeUrl({ client_id, redirect_uri: evil, response_type }));
+      expect(res.status).toBe(400);
+      expect(res.headers.get('Location')).toBeNull();
+    }
   });
 
   it('is rate limited', async () => {
@@ -227,6 +253,48 @@ describe('/mcp access', () => {
     });
     expect(res.status).toBe(401);
     expect(garmin).not.toHaveBeenCalled();
+  });
+
+  it('will not swap a stolen login code for a token', async () => {
+    const url = await authorizeUrl();
+    const res = await submit(url, { decision: 'approve', linkCode: CODE });
+    const token = await send('/oauth/token', {
+      method: 'POST',
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: new URL(res.headers.get('Location')!).searchParams.get('code')!,
+        redirect_uri: CALLBACK,
+        client_id: new URLSearchParams(url.split('?')[1]).get('client_id')!,
+        code_verifier: 'the-thief-does-not-know-the-verifier-0123456789',
+      }),
+    });
+    expect(token.status).toBe(400);
+  });
+
+  it("keeps users apart: each token reads only its owner's Garmin", async () => {
+    const other = 'fc_second-user-code-0123456789';
+    const otherToken = `h.${btoa(JSON.stringify({ exp: 4_000_000_001 }))}.s`;
+    await saveLink(env.GARMIN_LINKS, other, {
+      ...link,
+      tokens: { ...link.tokens, di_token: otherToken },
+    });
+    const [mine, theirs] = [await signIn(), await signIn(other)];
+    garmin.mockImplementation(async () => Response.json([]));
+    const args = { from: '2026-07-01', to: '2026-07-02' };
+    await callTool(mine, 'list_runs', args);
+    await callTool(theirs, 'list_runs', args);
+    const sent = garmin.mock.calls.map(([, init]) => init.headers.Authorization);
+    expect(sent).toEqual([`Bearer ${jwt}`, `Bearer ${otherToken}`]);
+
+    // One user disconnecting must not sign the other out.
+    await send('/api/garmin/link', { method: 'DELETE', headers: { Authorization: `Bearer ${other}` } });
+    expect((await mcp(theirs, 'tools/list')).status).toBe(401);
+    expect((await mcp(mine, 'tools/list')).status).toBe(200);
+  });
+
+  it('reports 503 instead of crashing when the deployment is not configured', async () => {
+    delete env.PUBLIC_ORIGIN;
+    expect((await send('/mcp', { method: 'POST', body: '{}' })).status).toBe(503);
   });
 
   it('keeps the link code out of storage in readable form', async () => {
@@ -294,6 +362,15 @@ describe('tools', () => {
     expect(result.content[0].text).not.toContain('32.1');
   });
 
+  it('get_run refuses an activity that is not a run', async () => {
+    const token = await signIn();
+    garmin.mockImplementation(async () =>
+      Response.json({ activityId: 7, activityTypeDTO: { typeKey: 'cycling' }, summaryDTO: {} }),
+    );
+    const result = await callTool(token, 'get_run', { activityId: '7' });
+    expect(result).toMatchObject({ isError: true, content: [{ text: 'That activity is not a run.' }] });
+  });
+
   it('get_training_summary starts weeks on Sunday by default', async () => {
     const token = await signIn();
     garmin.mockResolvedValueOnce(
@@ -327,7 +404,76 @@ describe('tools', () => {
   });
 });
 
+describe('fetching a long range', () => {
+  const page = (n: number) => Array.from({ length: n }, (_, i) => rawRun({ activityId: i }));
+  const list = async () => {
+    const result = await callTool(await signIn(), 'list_runs', { from: '2026-01-01', to: '2026-12-31' });
+    return JSON.parse(result.content[0].text) as { runs: unknown[]; truncated: boolean };
+  };
+
+  it('follows pages until a short one', async () => {
+    garmin.mockResolvedValueOnce(Response.json(page(200))).mockResolvedValueOnce(Response.json(page(3)));
+    const { runs, truncated } = await list();
+    expect([runs.length, truncated]).toEqual([203, false]);
+    expect(garmin.mock.calls.map(([url]) => /start=(\d+)/.exec(url)![1])).toEqual(['0', '200']);
+  });
+
+  it('stops at five pages and says the list is cut short', async () => {
+    garmin.mockImplementation(async () => Response.json(page(200)));
+    const { runs, truncated } = await list();
+    expect([runs.length, truncated]).toEqual([1000, true]);
+    expect(garmin).toHaveBeenCalledTimes(5);
+  });
+});
+
 describe('shaping Garmin data', () => {
+  it('lets through only these fields (adding one is a privacy decision)', () => {
+    const everything = {
+      ...rawRun(),
+      maxHR: 170,
+      averageRunCadence: 175,
+      avgPower: 250,
+      elevationGain: 40,
+      elevationLoss: 38,
+      locationName: 'Home town',
+      startLongitude: 34.8,
+      endLatitude: 32.1,
+      ownerDisplayName: 'someone',
+      userRoles: ['x'],
+    };
+    const metrics = [
+      'ascentMeters',
+      'avgCadenceSpm',
+      'avgHeartRate',
+      'avgPowerWatts',
+      'descentMeters',
+      'distanceKm',
+      'durationSeconds',
+      'maxHeartRate',
+      'pacePerKm',
+    ];
+    expect(Object.keys(toLaps({ lapDTOs: [everything] })[0]).sort()).toEqual([...metrics, 'lap'].sort());
+    expect(Object.keys(toRun(everything)!).sort()).toEqual(
+      [...metrics, 'activityId', 'name', 'startTimeLocal', 'type'].sort(),
+    );
+  });
+
+  it('cleans up run names', () => {
+    expect(toRun(rawRun({ activityName: 'Easy\n\u0007run' }))?.name).toBe('Easy  run');
+    expect(toRun(rawRun({ activityName: 'x'.repeat(500) }))?.name).toHaveLength(100);
+  });
+
+  it('weights the weekly pace by distance and honours a Monday start', () => {
+    const run = (day: string, distance: number, duration: number) =>
+      toRun(rawRun({ startTimeLocal: `${day} 08:00:00`, distance, duration }))!;
+    // Sunday 5 July and Monday 6 July 2026.
+    const runs = [run('2026-07-05', 1000, 600), run('2026-07-06', 9000, 2700)];
+    expect(summarizeWeeks(runs, 'sunday')).toMatchObject([
+      { weekStarting: '2026-07-05', runs: 2, distanceKm: 10, avgPacePerKm: '5:30', longestRunKm: 9 },
+    ]);
+    expect(summarizeWeeks(runs, 'monday').map((w) => w.weekStarting)).toEqual(['2026-06-29', '2026-07-06']);
+  });
+
   it('omits missing or zero metrics and doubles single-leg cadence', () => {
     const run = JSON.parse(JSON.stringify(toRun(rawRun({ averageHR: 0, averageRunCadence: 85 }))));
     expect(run).not.toHaveProperty('avgHeartRate');
