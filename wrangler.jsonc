@@ -13,13 +13,25 @@
   "name": "fain-coach",
   "main": "worker/index.ts",
   "compatibility_date": "2026-07-01",
+  // Required by the MCP sign-in: stops it fetching client metadata from
+  // anything but the public internet.
+  "compatibility_flags": ["global_fetch_strictly_public"],
+
+  // The one origin MCP tokens are valid for (`<origin>/mcp`). Must match
+  // MCP_SERVER_URL in src/lib/garminLink.ts.
+  "vars": {
+    "PUBLIC_ORIGIN": "https://coach.fainsilber.co.il"
+  },
 
   // Static assets keep being served exactly as before. The Worker only
   // intercepts /api/*; everything else is handed to this binding untouched.
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "not_found_handling": "single-page-application"
+    "not_found_handling": "single-page-application",
+    // Without this, opening the sign-in page in a browser would serve the app's
+    // index.html: page navigations skip the Worker by default.
+    "run_worker_first": ["/api/*", "/mcp", "/authorize", "/oauth/*", "/.well-known/*"]
   },
 
   // Holds Garmin tokens, keyed by the SHA-256 of a link code (never the code
@@ -28,6 +40,27 @@
     {
       "binding": "GARMIN_LINKS",
       "id": "117a25a5f6af40238b73150fd3dc51b7"
+    },
+    // OAuth state for the MCP server. The library requires this binding name.
+    // Same namespace on purpose: its keys are prefixed (client:, grant:,
+    // token:, …) and can't collide with the plain hex keys above.
+    {
+      "binding": "OAUTH_KV",
+      "id": "117a25a5f6af40238b73150fd3dc51b7"
+    }
+  ],
+
+  // Approximate, per-location abuse limits (requests per 60 s).
+  "ratelimits": [
+    {
+      "name": "AUTH_LIMITER",
+      "namespace_id": "72001",
+      "simple": { "limit": 20, "period": 60 }
+    },
+    {
+      "name": "MCP_LIMITER",
+      "namespace_id": "72002",
+      "simple": { "limit": 60, "period": 60 }
     }
   ]
 }

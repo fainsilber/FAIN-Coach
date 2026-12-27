@@ -88,6 +88,13 @@ export const he: Record<MessageKey, string> = {
   'garmin.disconnect': 'ניתוק מגרמין',
   'garmin.noneFound': 'לא נמצאו ריצות בטווח התאריכים הזה.',
   'garmin.failed': 'לא הצלחנו להגיע לגרמין. נסו שוב.',
+  'garmin.assistantTitle': 'שימוש עם Claude או Mistral',
+  'garmin.assistantHelp':
+    'אפשרו לעוזר ה-AI שלכם לקרוא את הריצות שלכם מגרמין. ב-Claude או ב-Mistral, הוסיפו מחבר מותאם אישית עם הכתובת הזו, והדביקו את קוד החיבור בעמוד שייפתח. נתוני הריצות שלכם יישלחו לעוזר שתחברו.',
+  'garmin.copyUrl': 'העתקת הכתובת',
+  'garmin.copyCode': 'העתקת קוד החיבור',
+  'garmin.copied': 'הועתק',
+  'garmin.copyFailed': 'ההעתקה נכשלה. נסו שוב.',
 
   // Stat labels
   'stat.distance': 'מרחק',

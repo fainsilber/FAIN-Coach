@@ -193,6 +193,11 @@ export default defineConfig(({ command, isPreview }) => {
         // (UpdateBanner) — disable the auto-injected register script to
         // avoid a second, competing registration.
         injectRegister: false,
+        workbox: {
+          // Served by the Worker, not the app. Otherwise the service worker
+          // answers the MCP sign-in page with the app shell.
+          navigateFallbackDenylist: [/^\/(api|mcp|authorize|oauth|\.well-known)(\/|\?|$)/],
+        },
         // scope/start_url must match the deploy base so the installed PWA
         // and the service worker are scoped to the subpath.
         scope: base,
@@ -241,6 +246,12 @@ export default defineConfig(({ command, isPreview }) => {
     },
     test: {
       environment: 'jsdom',
+      alias: {
+        // Only exists inside the Workers runtime; the OAuth library imports it.
+        'cloudflare:workers': path.resolve(__dirname, './worker/testing/cloudflareWorkers.ts'),
+      },
+      // Not externalized, so the alias above applies inside it too.
+      server: { deps: { inline: ['@cloudflare/workers-oauth-provider'] } },
     },
   };
 });

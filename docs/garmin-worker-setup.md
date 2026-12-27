@@ -102,7 +102,7 @@ and the `--profile` flag for sharing one computer.
 | Piece | Where it runs | Holds |
 |---|---|---|
 | `tools/garmin-export/` | your machine | your password (momentarily), then tokens |
-| Worker `/api/garmin/*` | Cloudflare | Garmin tokens, in KV under a **hash** of the link code |
+| Worker `/api/garmin/*` | Cloudflare | Garmin tokens, encrypted, in KV under a **hash** of the link code |
 | The app | your browser | only the link code, in the **unsynced** `settings` table |
 
 The Garmin tokens never reach the browser, and the link code never reaches

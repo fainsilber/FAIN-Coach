@@ -17,45 +17,40 @@
  *
  * A random *link code* returned when the helper uploads tokens. It is a bearer
  * credential, so KV is keyed by its SHA-256 rather than the code itself — a KV
- * listing must not yield working codes.
+ * listing must not yield working codes. The tokens are encrypted with a key
+ * derived from the code (linkCrypto.ts), so KV alone cannot reveal those either.
  *
  * Deliberately NOT tied to a Dexie Cloud identity: Dexie Cloud publishes no
  * documented way for a third-party server to verify one of its tokens, and
  * building on undocumented internals is how integrations rot. The side benefit
  * is that this works on the free tier too, which has no account at all.
  *
+ * ## MCP server
+ *
+ * `/mcp` lets Claude read the same data through OAuth — see oauth.ts and
+ * mcpTools.ts. A link code is never accepted there directly.
+ *
  * ## Everything else
  *
- * Non-`/api` requests fall through to the static assets binding, so adding this
+ * All other requests fall through to the static assets binding, so adding this
  * Worker does not change how the app itself is served.
  */
 
+import { clientIp, isLimited, type Env } from './env';
+import { garminGet, GarminError, loadLink, saveLink } from './garminClient';
 import {
-  applyRefreshResponse,
-  buildRefreshRequest,
-  CONNECT_API,
   generateLinkCode,
   isGarminTokens,
   isRunning,
   linkKeyFor,
-  needsRefresh,
   toActivitySummary,
-  type GarminTokens,
 } from './garminTokens';
-import type { Fetcher, KVNamespace } from './workers';
+import { handleMcpRequest, isMcpPath, revokeMcpGrants } from './oauth';
 
-export interface Env {
-  /** KV namespace holding link → Garmin tokens. See docs/garmin-worker-setup.md. */
-  GARMIN_LINKS?: KVNamespace;
-  /** Static assets binding, provided by Cloudflare's assets config. */
-  ASSETS?: Fetcher;
-}
+export type { Env };
 
-interface StoredLink {
-  tokens: GarminTokens;
-  createdAt: string;
-  label?: string;
-}
+/** Real token blobs are a few kB; anything bigger is not one. */
+const MAX_LINK_BODY_BYTES = 32 * 1024;
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8' };
 
@@ -92,79 +87,6 @@ function bearer(request: Request): string | undefined {
   return match?.[1];
 }
 
-/** Load the link, refreshing and persisting the token when it is about to expire. */
-async function loadLink(
-  env: Env,
-  linkCode: string,
-): Promise<{ key: string; link: StoredLink } | undefined> {
-  const kv = env.GARMIN_LINKS;
-  if (!kv) return undefined;
-  const key = await linkKeyFor(linkCode);
-  const stored = await kv.get<StoredLink>(key, 'json');
-  if (!stored || !isGarminTokens(stored.tokens)) return undefined;
-
-  if (!needsRefresh(stored.tokens.di_token)) return { key, link: stored };
-
-  const res = await fetch(buildRefreshRequest(stored.tokens));
-  if (!res.ok) {
-    // Leave the stored token alone — a transient refresh failure must not
-    // destroy a working link. Garmin will reject the stale token and the
-    // caller sees a clear 502.
-    throw new GarminError(
-      502,
-      'garmin_refresh_failed',
-      `Garmin refused to refresh the session (${res.status}). Re-run the helper with --link to reconnect.`,
-    );
-  }
-  const refreshed = applyRefreshResponse(
-    stored.tokens,
-    (await res.json()) as Record<string, unknown>,
-  );
-  const link: StoredLink = { ...stored, tokens: refreshed };
-  await kv.put(key, JSON.stringify(link));
-  return { key, link };
-}
-
-class GarminError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
-/** A GET against Garmin's API with the link's current bearer token. */
-async function garminGet(tokens: GarminTokens, path: string): Promise<Response> {
-  const res = await fetch(`${CONNECT_API}${path}`, {
-    headers: {
-      Authorization: `Bearer ${tokens.di_token}`,
-      Accept: '*/*',
-      'Di-Backend': 'connectapi.garmin.com',
-    },
-  });
-  if (res.status === 401 || res.status === 403) {
-    throw new GarminError(
-      401,
-      'garmin_unauthorized',
-      'Garmin rejected the stored session. Re-run the helper with --link to reconnect.',
-    );
-  }
-  // 429 is a normal, recoverable state for this API rather than a bug (FR-9.8).
-  if (res.status === 429) {
-    throw new GarminError(
-      429,
-      'garmin_rate_limited',
-      'Garmin is rate limiting this account right now. Wait a few minutes and try again.',
-    );
-  }
-  if (!res.ok) {
-    throw new GarminError(502, 'garmin_error', `Garmin returned ${res.status}.`);
-  }
-  return res;
-}
-
 async function handleApi(request: Request, env: Env, url: URL): Promise<Response> {
   const kv = env.GARMIN_LINKS;
   if (!kv) {
@@ -177,9 +99,20 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 
   // --- Link creation: the helper uploads tokens it minted locally. ----------
   if (url.pathname === '/api/garmin/link' && request.method === 'POST') {
+    // The one route with no credential, so the one that needs a limit.
+    if (await isLimited(env.AUTH_LIMITER, `link:${clientIp(request)}`)) {
+      return errorResponse(429, 'rate_limited', 'Too many attempts. Wait a minute and try again.');
+    }
+    if (Number(request.headers.get('Content-Length') ?? 0) > MAX_LINK_BODY_BYTES) {
+      return errorResponse(413, 'too_large', 'Body is too large.');
+    }
     let body: unknown;
     try {
-      body = await request.json();
+      const text = await request.text();
+      if (text.length > MAX_LINK_BODY_BYTES) {
+        return errorResponse(413, 'too_large', 'Body is too large.');
+      }
+      body = JSON.parse(text);
     } catch {
       return errorResponse(400, 'bad_json', 'Body was not valid JSON.');
     }
@@ -192,12 +125,11 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
       );
     }
     const linkCode = generateLinkCode();
-    const stored: StoredLink = {
+    await saveLink(kv, linkCode, {
       tokens,
       createdAt: new Date().toISOString(),
-      ...(typeof label === 'string' && label ? { label } : {}),
-    };
-    await kv.put(await linkKeyFor(linkCode), JSON.stringify(stored));
+      ...(typeof label === 'string' && label ? { label: label.slice(0, 100) } : {}),
+    });
     return json({ linkCode });
   }
 
@@ -206,16 +138,22 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
   if (!code) {
     return errorResponse(401, 'no_link', 'Missing link code.');
   }
-  const found = await loadLink(env, code);
-  if (!found) {
-    return errorResponse(401, 'unknown_link', 'That link code is not recognised.');
-  }
-  const { key, link } = found;
 
   // --- Disconnect (FR-9.6): revoke here; imported runs stay in the app. -----
+  // Before loadLink, so an expired Garmin session can still be disconnected.
   if (url.pathname === '/api/garmin/link' && request.method === 'DELETE') {
+    const key = await linkKeyFor(code);
+    if ((await kv.get(key)) === null) {
+      return errorResponse(401, 'unknown_link', 'That link code is not recognised.');
+    }
     await kv.delete(key);
+    await revokeMcpGrants(env, code);
     return json({ disconnected: true });
+  }
+
+  const link = await loadLink(kv, code);
+  if (!link) {
+    return errorResponse(401, 'unknown_link', 'That link code is not recognised.');
   }
 
   // --- Activity list --------------------------------------------------------
@@ -253,8 +191,10 @@ async function handleApi(request: Request, env: Env, url: URL): Promise<Response
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+
+    if (isMcpPath(url.pathname)) return handleMcpRequest(request, env, ctx);
 
     if (!url.pathname.startsWith('/api/')) {
       // Not ours — hand back to static assets exactly as before this Worker
