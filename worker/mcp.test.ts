@@ -11,6 +11,7 @@ import { fakeKV } from './testing/fakeKV';
 
 const ORIGIN = 'https://coach.example';
 const CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
+const MISTRAL = 'https://callback.mistral.ai/v1/integrations_auth/oauth2_callback';
 const CODE = 'fc_test-link-code-0123456789';
 const VERIFIER = 'verifier-0123456789-0123456789-0123456789-xyz';
 const ctx = { waitUntil() {}, passThroughOnException() {}, props: {} } as unknown as ExecutionContext;
@@ -73,19 +74,20 @@ async function submit(url: string, fields: Record<string, string>): Promise<Resp
   });
 }
 
-async function signIn(linkCode = CODE): Promise<string> {
-  const url = await authorizeUrl();
+async function signIn(linkCode = CODE, callback = CALLBACK): Promise<string> {
+  const { client_id } = (await (await register(callback)).json()) as { client_id: string };
+  const url = await authorizeUrl({ client_id, redirect_uri: callback });
   const res = await submit(url, { decision: 'approve', linkCode });
   expect(res.status).toBe(302);
   const redirect = new URL(res.headers.get('Location')!);
-  expect(redirect.origin + redirect.pathname).toBe(CALLBACK);
+  expect(redirect.origin + redirect.pathname).toBe(callback);
   const token = await send('/oauth/token', {
     method: 'POST',
     body: new URLSearchParams({
       grant_type: 'authorization_code',
       code: redirect.searchParams.get('code')!,
-      redirect_uri: CALLBACK,
-      client_id: new URLSearchParams(url.split('?')[1]).get('client_id')!,
+      redirect_uri: callback,
+      client_id,
       code_verifier: VERIFIER,
     }),
   });
@@ -147,6 +149,11 @@ describe('who may connect', () => {
   it.each([
     ['https://claude.ai/api/mcp/auth_callback', true],
     ['https://claude.com/api/mcp/auth_callback', true],
+    [MISTRAL, true],
+    ['https://callback.mistral.ai/elsewhere', false],
+    [`${MISTRAL}/../../steal`, false],
+    [MISTRAL.replace('https', 'http'), false],
+    [MISTRAL.replace('mistral.ai', 'mistral.ai.evil.example'), false],
     ['http://localhost:4321/callback', true],
     ['http://127.0.0.1:9/callback', true],
     ['https://claude.ai.evil.example/api/mcp/auth_callback', false],
@@ -159,6 +166,24 @@ describe('who may connect', () => {
 
   it('refuses to register any other app', async () => {
     expect((await register('https://evil.example/cb')).status).toBe(400);
+  });
+});
+
+describe('Mistral', () => {
+  it('can sign in and use the tools', async () => {
+    const token = await signIn(CODE, MISTRAL);
+    const headers = { Origin: 'https://chat.mistral.ai' };
+    expect((await mcp(token, 'tools/list', {}, headers)).status).toBe(200);
+  });
+
+  it('lets the browser follow the redirect from its callback to its app', async () => {
+    const csp = async (redirect: string) => {
+      const { client_id } = (await (await register(redirect)).json()) as { client_id: string };
+      const page = await send(await authorizeUrl({ client_id, redirect_uri: redirect }));
+      return page.headers.get('Content-Security-Policy');
+    };
+    expect(await csp(MISTRAL)).toContain("form-action 'self' https://*.mistral.ai;");
+    expect(await csp(CALLBACK)).toContain("form-action 'self' https://claude.ai;");
   });
 });
 

@@ -22,7 +22,7 @@ const LINK_CODE_KEY = 'garminLinkCode';
  * Pages bundle). */
 export const GARMIN_WORKER_URL: string | null = __GARMIN_WORKER_URL__;
 
-/** What a user pastes into Claude. MCP tokens are bound to this exact URL, so it
+/** What a user pastes into Claude or Mistral. MCP tokens are bound to this exact URL, so it
  * is fixed rather than derived from the current origin; a test keeps it in step
  * with PUBLIC_ORIGIN in wrangler.jsonc. */
 export const MCP_SERVER_URL = 'https://coach.fainsilber.co.il/mcp';

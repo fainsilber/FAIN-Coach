@@ -89,9 +89,9 @@ export const esMX: Record<MessageKey, string> = {
   'garmin.disconnect': 'Desconectar Garmin',
   'garmin.noneFound': 'No se encontraron carreras en ese rango de fechas.',
   'garmin.failed': 'No se pudo contactar a Garmin. Inténtalo de nuevo.',
-  'garmin.claudeTitle': 'Usar con Claude',
-  'garmin.claudeHelp':
-    'Permite que Claude lea tus carreras de Garmin. En Claude, agrega un conector personalizado con esta dirección y pega tu código de vínculo en la página que se abre. Los datos de tus carreras se enviarán a Claude.',
+  'garmin.assistantTitle': 'Usar con Claude o Mistral',
+  'garmin.assistantHelp':
+    'Permite que tu asistente de IA lea tus carreras de Garmin. En Claude o Mistral, agrega un conector personalizado con esta dirección y pega tu código de vínculo en la página que se abre. Los datos de tus carreras se enviarán al asistente que conectes.',
   'garmin.copyUrl': 'Copiar dirección',
   'garmin.copyCode': 'Copiar código de vínculo',
   'garmin.copied': 'Copiado',

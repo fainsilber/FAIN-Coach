@@ -1,8 +1,8 @@
 /**
  * Sign-in for the MCP server (OAuth 2.1).
  *
- * Claude never sees the link code. The user types it on OUR consent page; Claude
- * gets a separate, short-lived token that opens only `/mcp`, only for reading.
+ * The assistant (Claude or Mistral) never sees the link code. The user types it on
+ * OUR consent page; the assistant gets a separate, short-lived token that opens only `/mcp`, only for reading.
  * The library encrypts the link code inside that token's record with a key only
  * the token holder has, so KV alone cannot reveal it.
  */
@@ -31,17 +31,22 @@ interface GrantProps {
 }
 
 /**
- * Where access may be sent: Claude's own callback, or an app on the user's
+ * Where access may be sent: an assistant's own callback, or an app on the user's
  * machine (Claude Code). Anyone may register an OAuth client, so without this
  * list a stranger could register "Claude" and phish for access to their site.
+ * Match callbacks exactly; to support another assistant, add its callback here.
  */
-const CLAUDE_CALLBACKS = new Set([
+const MISTRAL_CALLBACK = 'https://callback.mistral.ai/v1/integrations_auth/oauth2_callback';
+const ASSISTANT_CALLBACKS = new Set([
   'https://claude.ai/api/mcp/auth_callback',
   'https://claude.com/api/mcp/auth_callback',
+  MISTRAL_CALLBACK,
 ]);
+const ASSISTANT_ORIGINS = ['https://claude.ai', 'https://claude.com', 'https://chat.mistral.ai'];
+const SUPPORTED = 'Claude and Mistral';
 
 export function isAllowedRedirect(uri: string): boolean {
-  if (CLAUDE_CALLBACKS.has(uri)) return true;
+  if (ASSISTANT_CALLBACKS.has(uri)) return true;
   try {
     const url = new URL(uri);
     return url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
@@ -53,10 +58,15 @@ export function isAllowedRedirect(uri: string): boolean {
 /** OAuth user id. Kept distinct from the KV key, as it is part of issued tokens. */
 const userIdFor = (linkCode: string) => linkKeyFor(`mcp-user:${linkCode}`);
 
+/** Mistral's callback is on a different subdomain from its app, and browsers check
+ * every hop, so naming only the callback would block the last one. */
+const formActionFor = (redirectUri: string) =>
+  redirectUri === MISTRAL_CALLBACK ? 'https://*.mistral.ai' : new URL(redirectUri).origin;
+
 function html(body: string, status = 200, headers = new Headers(), redirectUri?: string): Response {
   // Browsers apply form-action to the redirect after a submit as well, so the
   // (already allow-listed) callback has to be named here.
-  const formAction = redirectUri ? `'self' ${new URL(redirectUri).origin}` : "'none'";
+  const formAction = redirectUri ? `'self' ${formActionFor(redirectUri)}` : "'none'";
   headers.set('Content-Type', 'text/html; charset=utf-8');
   headers.set(
     'Content-Security-Policy',
@@ -72,7 +82,7 @@ function html(body: string, status = 200, headers = new Headers(), redirectUri?:
 async function showConsent(request: Request, oauth: OAuthHelpers, error?: string) {
   const auth = await oauth.parseAuthRequest(request);
   if (!isAllowedRedirect(auth.redirectUri)) {
-    return html(errorPage('This app is not allowed to connect. Only Claude is supported.'), 400);
+    return html(errorPage(`This app is not allowed to connect. Only ${SUPPORTED} are supported.`), 400);
   }
   // The library lets clients that hold a secret skip PKCE. We don't.
   if (!auth.codeChallenge) {
@@ -134,7 +144,7 @@ async function authorize(request: Request, env: Env): Promise<Response> {
       if (e.redirectTo && e.redirectUri && isAllowedRedirect(e.redirectUri)) {
         return Response.redirect(e.redirectTo, 302);
       }
-      return html(errorPage(`${e.description} Start connecting again from Claude.`), 400);
+      return html(errorPage(`${e.description} Start connecting again from your AI assistant.`), 400);
     }
     if (e instanceof CimdFetchError) {
       return html(errorPage('This app could not be verified. Try again in a minute.'), 400);
@@ -152,9 +162,9 @@ const mcpHandler = {
     };
     if (!auth.scope.includes(SCOPE)) return insufficientScope(auth, [SCOPE]);
 
-    // Browsers send Origin; Claude's servers and Claude Code don't need to.
+    // Browsers send Origin; the assistants' servers and Claude Code don't need to.
     const origin = request.headers.get('Origin');
-    if (origin && !['https://claude.ai', 'https://claude.com', env.PUBLIC_ORIGIN].includes(origin)) {
+    if (origin && ![...ASSISTANT_ORIGINS, env.PUBLIC_ORIGIN].includes(origin)) {
       return Response.json({ error: 'forbidden_origin' }, { status: 403 });
     }
     if (await isLimited(env.MCP_LIMITER, `mcp:${auth.userId}`)) {
@@ -199,7 +209,7 @@ function providerOptions(origin: string): OAuthProviderOptions<Env> {
       if (Array.isArray(uris) && uris.every((u) => typeof u === 'string' && isAllowedRedirect(u))) {
         return;
       }
-      return { code: 'invalid_redirect_uri', description: 'Only Claude can connect to this server.' };
+      return { code: 'invalid_redirect_uri', description: `Only ${SUPPORTED} can connect to this server.` };
     },
   };
 }
@@ -235,7 +245,7 @@ export async function handleMcpRequest(
   return new OAuthProvider(providerOptions(env.PUBLIC_ORIGIN)).fetch(request, env, ctx);
 }
 
-/** Disconnecting Garmin also signs Claude out, rather than leaving dead grants. */
+/** Disconnecting Garmin also signs the assistant out, rather than leaving dead grants. */
 export async function revokeMcpGrants(env: Env, linkCode: string): Promise<void> {
   if (!env.PUBLIC_ORIGIN || !env.OAUTH_KV) return;
   const oauth = getOAuthApi(providerOptions(env.PUBLIC_ORIGIN), env);
