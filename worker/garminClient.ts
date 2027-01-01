@@ -113,6 +113,9 @@ export async function garminGet(tokens: GarminTokens, path: string): Promise<Res
       'Garmin is rate limiting this account right now. Wait a few minutes and try again.',
     );
   }
+  if (res.status === 404) {
+    throw new GarminError(502, 'garmin_not_found', 'Garmin has no such data.');
+  }
   if (!res.ok) {
     throw new GarminError(502, 'garmin_error', `Garmin returned ${res.status}.`);
   }

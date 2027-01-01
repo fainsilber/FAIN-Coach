@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { escapeHtml } from './consentPage';
 import { readLink, saveLink } from './garminClient';
+import { toFitness, toRecoveryDays } from './garminHealth';
 import { linkKeyFor } from './garminTokens';
 import worker, { type Env } from './index';
 import { pacePerKm, summarizeWeeks, toLaps, toRun } from './mcpTools';
@@ -74,10 +75,10 @@ async function submit(url: string, fields: Record<string, string>): Promise<Resp
   });
 }
 
-async function signIn(linkCode = CODE, callback = CALLBACK): Promise<string> {
+async function signIn(linkCode = CODE, callback = CALLBACK, extra = {}): Promise<string> {
   const { client_id } = (await (await register(callback)).json()) as { client_id: string };
   const url = await authorizeUrl({ client_id, redirect_uri: callback });
-  const res = await submit(url, { decision: 'approve', linkCode });
+  const res = await submit(url, { decision: 'approve', linkCode, ...extra });
   expect(res.status).toBe(302);
   const redirect = new URL(res.headers.get('Location')!);
   expect(redirect.origin + redirect.pathname).toBe(callback);
@@ -268,7 +269,8 @@ describe('/mcp access', () => {
 
   it('gives a signed-in client read-only tools', async () => {
     const res = await (await mcp(await signIn(), 'tools/list')).text();
-    for (const name of ['list_runs', 'get_run', 'get_training_summary']) expect(res).toContain(name);
+    for (const name of ['list_runs', 'get_run', 'get_training_summary', 'get_recovery', 'get_fitness'])
+      expect(res).toContain(name);
     expect(res).not.toContain('"readOnlyHint":false');
   });
 
@@ -429,6 +431,220 @@ describe('tools', () => {
   });
 });
 
+/** Answer Garmin calls by path. Unlisted paths fail; a number is an error status. */
+function garminAnswers(routes: Record<string, unknown>) {
+  garmin.mockImplementation(async (url: string) => {
+    const path = Object.keys(routes).find((p) => url.includes(p));
+    const body = path === undefined ? 500 : routes[path];
+    return typeof body === 'number'
+      ? new Response(body === 204 ? null : '', { status: body })
+      : Response.json(body);
+  });
+}
+
+describe('run extras', () => {
+  const base = {
+    '/splits': { lapDTOs: [] },
+    '/hrTimeInZones': [
+      { zoneNumber: 1, secsInZone: 0, zoneLowBoundary: 100 },
+      { zoneNumber: 2, secsInZone: 900.4, zoneLowBoundary: 130 },
+    ],
+    '/weather': {
+      temp: 14,
+      apparentTemp: 5,
+      relativeHumidity: 60,
+      windSpeed: 10,
+      latitude: 32.1,
+      weatherStationDTO: { name: 'Home town airport' },
+      weatherTypeDTO: { desc: 'Cloudy' },
+    },
+    '/filterGear': [{ uuid: 'gear-secret', displayName: 'Blue shoes' }],
+    '/activity-service/activity/7': {
+      activityId: 7,
+      activityTypeDTO: { typeKey: 'running' },
+      summaryDTO: { distance: 5000, duration: 1500, trainingEffect: 3.24, activityTrainingLoad: 120.4 },
+    },
+  };
+  const getRun = async () => (await callTool(await signIn(), 'get_run', { activityId: '7' })).content[0].text;
+
+  it('adds zones, weather and shoes, without where the run took place', async () => {
+    garminAnswers(base);
+    const text = await getRun();
+    expect(JSON.parse(text)).toMatchObject({
+      aerobicTrainingEffect: 3.2,
+      trainingLoad: 120,
+      timeInHeartRateZones: [
+        { zone: 1, fromBpm: 100, seconds: 0 },
+        { zone: 2, fromBpm: 130, seconds: 900 },
+      ],
+      weather: { temperatureC: -10, feelsLikeC: -15, humidityPercent: 60, windKmh: 16, conditions: 'Cloudy' },
+      gear: ['Blue shoes'],
+    });
+    expect(text).not.toMatch(/32\.1|Home town|gear-secret|unavailable/);
+  });
+
+  it('still returns the run when extras fail, and tells failed from not recorded', async () => {
+    garminAnswers({ ...base, '/hrTimeInZones': 500, '/weather': 404, '/filterGear': 204 });
+    const run = JSON.parse(await getRun());
+    expect(run).toMatchObject({ distanceKm: 5, unavailable: ['heartRateZones'] });
+    expect(run).not.toHaveProperty('weather');
+    expect(run).not.toHaveProperty('gear');
+
+    garminAnswers({ ...base, '/hrTimeInZones': 429, '/weather': 429, '/filterGear': 429 });
+    expect(JSON.parse(await getRun())).toMatchObject({
+      distanceKm: 5,
+      unavailable: ['heartRateZones', 'weather', 'gear'],
+    });
+  });
+});
+
+describe('recovery and fitness', () => {
+  const week = { from: '2026-07-01', to: '2026-07-07' };
+  const profile = { '/socialProfile': { displayName: 'some/one', fullName: 'Private Person' } };
+  const withHealth = () => signIn(CODE, CALLBACK, { health: 'yes' });
+
+  it('are refused without the opt-in, before calling Garmin', async () => {
+    const token = await signIn();
+    for (const [name, args] of [['get_recovery', week], ['get_fitness', {}]] as const) {
+      const result = await callTool(token, name, args);
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toMatch(/has not shared/);
+    }
+    expect(garmin).not.toHaveBeenCalled();
+  });
+
+  it('asks for the opt-in with an unticked box', async () => {
+    const body = await (await send(await authorizeUrl())).text();
+    expect(body).toMatch(/<input type="checkbox" name="health" value="yes">/);
+  });
+
+  it('get_recovery merges every source by day', async () => {
+    garminAnswers({
+      ...profile,
+      '/sleep-service/': {
+        individualStats: [
+          { calendarDate: '2026-07-02', values: { sleepScore: 80, totalSleepTimeInSeconds: 27000 } },
+        ],
+      },
+      '/hrv-service/': {
+        hrvSummaries: [
+          {
+            calendarDate: '2026-07-01',
+            lastNightAvg: 55,
+            status: 'BALANCED',
+            baseline: { balancedLow: 50, balancedUpper: 70 },
+            userProfilePK: 987654,
+          },
+        ],
+      },
+      '/userstats-service/': {
+        allMetrics: {
+          metricsMap: { WELLNESS_RESTING_HEART_RATE: [{ calendarDate: '2026-07-01', value: 48 }] },
+        },
+      },
+      '/stats/stress/': [{ calendarDate: '2026-07-01', values: { overallStressLevel: 30 } }],
+      '/bodyBattery/': [
+        { date: '2026-07-01', charged: 60, drained: 50, bodyBatteryValuesArray: [[1, 20], [2, 85], [3, null]] },
+      ],
+      '/trainingreadiness/': [
+        { calendarDate: '2026-07-01', score: 40, inputContext: 'AFTER_POST_EXERCISE_RESET' },
+        { calendarDate: '2026-07-01', score: 75, level: 'HIGH', recoveryTime: 90, inputContext: 'AFTER_WAKEUP_RESET' },
+        { calendarDate: '2026-07-02', score: 90, recoveryTime: 600, recoveryTimeChangePhrase: 'REACHED_ZERO' },
+      ],
+    });
+    const { text } = (await callTool(await withHealth(), 'get_recovery', week)).content[0];
+    expect(JSON.parse(text)).toEqual({
+      days: [
+        {
+          date: '2026-07-01',
+          hrv: { lastNightAvgMs: 55, baselineLowMs: 50, baselineHighMs: 70, status: 'BALANCED' },
+          restingHeartRate: 48,
+          stress: 30,
+          bodyBattery: { charged: 60, drained: 50, highest: 85, lowest: 20 },
+          trainingReadiness: { score: 75, level: 'HIGH', recoveryHours: 1.5 },
+        },
+        {
+          date: '2026-07-02',
+          sleep: { score: 80, totalSeconds: 27000 },
+          trainingReadiness: { score: 90, recoveryHours: 0 },
+        },
+      ],
+    });
+    const urls = garmin.mock.calls.map(([url]) => url as string);
+    expect(urls.find((u) => u.includes('userstats'))).toContain('/daily/some%2Fone?');
+  });
+
+  it('get_recovery names what failed, and fails outright only when everything did', async () => {
+    const token = await withHealth();
+    garminAnswers({ '/stats/stress/': [{ calendarDate: '2026-07-01', values: { overallStressLevel: 30 } }] });
+    expect(JSON.parse((await callTool(token, 'get_recovery', week)).content[0].text)).toEqual({
+      days: [{ date: '2026-07-01', stress: 30 }],
+      unavailable: ['sleep', 'hrv', 'restingHeartRate', 'bodyBattery', 'trainingReadiness'],
+    });
+    garmin.mockImplementation(async () => new Response('', { status: 429 }));
+    const limited = await callTool(token, 'get_recovery', week);
+    expect(limited).toMatchObject({ isError: true });
+    expect(limited.content[0].text).toMatch(/rate limiting/i);
+  });
+
+  it('get_recovery allows 28 days and no more', async () => {
+    const token = await withHealth();
+    garmin.mockImplementation(async () => Response.json([]));
+    const ask = (to: string) => callTool(token, 'get_recovery', { from: '2026-07-01', to });
+    expect((await ask('2026-07-28')).isError).toBeFalsy();
+    garmin.mockClear();
+    expect((await ask('2026-07-29')).isError).toBe(true);
+    expect(garmin).not.toHaveBeenCalled();
+  });
+
+  it('get_fitness keeps running data only', async () => {
+    garminAnswers({
+      ...profile,
+      '/trainingstatus/': {
+        mostRecentVO2Max: { generic: { vo2MaxPreciseValue: 51.26 } },
+        mostRecentTrainingStatus: {
+          latestTrainingStatusData: {
+            111: { trainingStatusFeedbackPhrase: 'DETRAINING' },
+            222: {
+              primaryTrainingDevice: true,
+              trainingStatusFeedbackPhrase: 'PRODUCTIVE_3',
+              acuteTrainingLoadDTO: { dailyTrainingLoadAcute: 400, acwrStatus: 'OPTIMAL' },
+            },
+          },
+        },
+      },
+      '/racepredictions/': { time5K: 1300, timeMarathon: 13000, userId: 987654 },
+      '/heartRateZones': [
+        { sport: 'CYCLING', zone1Floor: 90 },
+        { sport: 'RUNNING', zone1Floor: 100, maxHeartRateUsed: 188 },
+      ],
+      '/personalrecord/': [
+        { typeId: 3, value: 1290.4, prStartTimeGmt: Date.UTC(2026, 4, 1) },
+        { typeId: 7, value: 30120 },
+        { typeId: 12, value: 40000 },
+      ],
+    });
+    const { text } = (await callTool(await withHealth(), 'get_fitness', {})).content[0];
+    expect(JSON.parse(text)).toEqual({
+      vo2Max: 51.3,
+      trainingStatus: { status: 'PRODUCTIVE_3', acuteLoad: 400, loadRatioStatus: 'OPTIMAL' },
+      racePredictionSeconds: { '5k': 1300, marathon: 13000 },
+      heartRateZones: { zone1From: 100, maxHeartRate: 188 },
+      personalRecords: [
+        { type: '5 km', timeSeconds: 1290, date: '2026-05-01' },
+        { type: 'longest run', distanceKm: 30.12 },
+      ],
+    });
+  });
+
+  it('survives unexpected shapes', () => {
+    for (const junk of [null, 'x', 5, [null, 1], { individualStats: 'x' }]) {
+      expect(toRecoveryDays({ sleep: junk, hrv: junk, stress: junk, bodyBattery: junk })).toEqual([]);
+      expect(JSON.stringify(toFitness({ trainingStatus: junk, personalRecords: junk }))).toBe('{}');
+    }
+  });
+});
+
 describe('fetching a long range', () => {
   const page = (n: number) => Array.from({ length: n }, (_, i) => rawRun({ activityId: i }));
   const list = async () => {
@@ -474,12 +690,22 @@ describe('shaping Garmin data', () => {
       'descentMeters',
       'distanceKm',
       'durationSeconds',
+      'groundContactMs',
       'maxHeartRate',
       'pacePerKm',
+      'strideLengthCm',
+      'verticalOscillationCm',
+    ];
+    const wholeRun = [
+      'aerobicTrainingEffect',
+      'anaerobicTrainingEffect',
+      'trainingEffectLabel',
+      'trainingLoad',
+      'vo2Max',
     ];
     expect(Object.keys(toLaps({ lapDTOs: [everything] })[0]).sort()).toEqual([...metrics, 'lap'].sort());
     expect(Object.keys(toRun(everything)!).sort()).toEqual(
-      [...metrics, 'activityId', 'name', 'startTimeLocal', 'type'].sort(),
+      [...metrics, ...wholeRun, 'activityId', 'name', 'startTimeLocal', 'type'].sort(),
     );
   });
 

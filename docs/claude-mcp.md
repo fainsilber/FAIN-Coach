@@ -31,19 +31,28 @@ claude mcp add --transport http fain-coach https://coach.fainsilber.co.il/mcp
 Then run `/mcp` inside Claude Code and choose to authenticate.
 
 Each way, a FAIN Coach page opens. Check who is asking, paste your link code
-there, and press Allow. **Never paste the code into a chat.**
+there, and press Allow. **Never paste the code into a chat.** To share sleep and other
+recovery data too, tick the box on that page.
+
+**Connected before this box existed?** Your connection shares runs only. Disconnect and
+reconnect the connector in your assistant to add the rest.
 
 ## What the assistant can do
 
 | Tool | Returns |
 |---|---|
 | `list_runs` | Runs in a date range (up to 366 days) |
-| `get_run` | One run, lap by lap |
+| `get_run` | One run, lap by lap, with time in heart rate zones, weather and shoes |
 | `get_training_summary` | Weekly totals |
+| `get_recovery` * | Day by day (up to 28 days): sleep, HRV, resting heart rate, stress, Body Battery, training readiness |
+| `get_fitness` * | VO2 max, training status and load, race predictions, heart rate zones, personal records |
+
+\* Only if you ticked **Also share recovery and fitness data**. What appears depends on your watch.
 
 All read-only. The assistant sees dates, run names (Garmin often puts a town in them),
-distance, pace, heart rate, cadence, power and elevation. It never receives GPS
-coordinates. RPE, notes, shoes and plans are not included: they live in your
+distance, pace, heart rate, cadence, power, elevation, running form, training effect and
+load, VO2 max, weather and the shoes recorded in Garmin. It never receives GPS
+coordinates. RPE, notes, plans and shoes from FAIN Coach itself are not included: they live in your
 browser, where the Worker can't read them.
 
 ## Stop access
@@ -89,4 +98,8 @@ tokens while serving a request.
   docs. If sign-in is refused, compare it with the one Mistral shows.
 - **Not yet checked against a live account:** the field names in
   `/activity-service/activity/{id}` and `/splits`. An unexpected name shows up as
-  a missing metric, not a wrong one.
+  a missing metric, not a wrong one. The same goes for everything in
+  `worker/garminHealth.ts` and the zones, weather and gear in `get_run`: paths come from the
+  `garminconnect` Python library (0.3.24), many field names from general knowledge.
+- Weather assumes Garmin always sends Fahrenheit and mph. If temperatures look wrong,
+  check `toWeather` first: this is the one place a wrong guess gives a wrong number.
