@@ -37,7 +37,7 @@ ${
     ? '<p class="note"><strong>This gives access to an app on this computer.</strong> Continue only if you just started connecting from it.</p>'
     : ''
 }
-<p><strong>It can read:</strong> run dates, names (these often include a town), distance, pace, heart rate, cadence, power, elevation, laps, running form, training effect and load, VO2 max, heart rate zones, weather and shoes.</p>
+<p><strong>It can read:</strong> run dates, names (these often include a town), distance, pace, heart rate, cadence, power, elevation, laps, running form, training effect and load, VO2 max, heart rate zones, weather, and your shoes and their mileage.</p>
 <p><strong>And your recovery and fitness:</strong> sleep, heart rate variability, resting heart rate, stress, Body Battery, training readiness and status, race predictions and personal records.</p>
 <p><strong>It cannot</strong> see your GPS routes or Garmin password, or change anything in Garmin.</p>
 <form method="post">

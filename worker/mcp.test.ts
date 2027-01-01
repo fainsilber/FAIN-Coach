@@ -269,7 +269,7 @@ describe('/mcp access', () => {
 
   it('gives a signed-in client read-only tools', async () => {
     const res = await (await mcp(await signIn(), 'tools/list')).text();
-    for (const name of ['list_runs', 'get_run', 'get_training_summary', 'get_recovery', 'get_fitness'])
+    for (const name of ['list_runs', 'get_run', 'get_training_summary', 'get_recovery', 'get_fitness', 'get_shoes'])
       expect(res).toContain(name);
     expect(res).not.toContain('"readOnlyHint":false');
   });
@@ -633,6 +633,64 @@ describe('recovery and fitness', () => {
       expect(toRecoveryDays({ sleep: junk, hrv: junk, stress: junk, bodyBattery: junk })).toEqual([]);
       expect(JSON.stringify(toFitness({ trainingStatus: junk, personalRecords: junk }))).toBe('{}');
     }
+  });
+});
+
+describe('get_shoes', () => {
+  const uuid = 'a'.repeat(32);
+  const pair = {
+    uuid,
+    displayName: 'Blue shoes',
+    gearTypeName: 'Shoes',
+    gearStatusName: 'active',
+    maximumMeters: 600000,
+    dateBegin: '2026-03-01T00:00:00.0',
+    userProfilePk: 987654,
+  };
+  const ask = async () => callTool(await signIn(), 'get_shoes', {});
+  const routes = {
+    '/socialProfile': { profileId: 987654 },
+    [`/stats/${uuid}`]: { totalDistance: 450250, totalActivities: 52 },
+  };
+
+  it('reports the wear of pairs in use, leaving out retired ones and bikes', async () => {
+    garminAnswers({
+      ...routes,
+      '/filterGear?userProfilePk=987654': [
+        pair,
+        { ...pair, displayName: 'Old', gearStatusName: 'retired' },
+        { ...pair, displayName: 'Bike', gearTypeName: 'Bike' },
+      ],
+    });
+    expect(JSON.parse((await ask()).content[0].text)).toEqual({
+      shoes: [
+        {
+          name: 'Blue shoes',
+          usedSince: '2026-03-01',
+          distanceKm: 450.3,
+          activities: 52,
+          limitKm: 600,
+          remainingKm: 149.8,
+          percentUsed: 75,
+        },
+      ],
+    });
+  });
+
+  it('leaves out what is left when no limit is set', async () => {
+    garminAnswers({ ...routes, '/filterGear': [{ ...pair, maximumMeters: 0 }] });
+    const [shoe] = JSON.parse((await ask()).content[0].text).shoes;
+    expect(shoe.distanceKm).toBe(450.3);
+    expect(shoe).not.toHaveProperty('remainingKm');
+    expect(shoe).not.toHaveProperty('limitKm');
+  });
+
+  it('says when the distance could not be fetched, and never requests an odd id', async () => {
+    garminAnswers({ '/socialProfile': { profileId: 987654 }, '/filterGear': [{ ...pair, uuid: '../x' }] });
+    const result = JSON.parse((await ask()).content[0].text);
+    expect(result.unavailable).toEqual(['distanceKm']);
+    expect(result.shoes[0]).not.toHaveProperty('distanceKm');
+    expect(garmin.mock.calls.some(([url]) => (url as string).includes('/stats/'))).toBe(false);
   });
 });
 
