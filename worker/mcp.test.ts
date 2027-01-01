@@ -75,10 +75,10 @@ async function submit(url: string, fields: Record<string, string>): Promise<Resp
   });
 }
 
-async function signIn(linkCode = CODE, callback = CALLBACK, extra = {}): Promise<string> {
+async function signIn(linkCode = CODE, callback = CALLBACK): Promise<string> {
   const { client_id } = (await (await register(callback)).json()) as { client_id: string };
   const url = await authorizeUrl({ client_id, redirect_uri: callback });
-  const res = await submit(url, { decision: 'approve', linkCode, ...extra });
+  const res = await submit(url, { decision: 'approve', linkCode });
   expect(res.status).toBe(302);
   const redirect = new URL(res.headers.get('Location')!);
   expect(redirect.origin + redirect.pathname).toBe(callback);
@@ -501,21 +501,12 @@ describe('run extras', () => {
 describe('recovery and fitness', () => {
   const week = { from: '2026-07-01', to: '2026-07-07' };
   const profile = { '/socialProfile': { displayName: 'some/one', fullName: 'Private Person' } };
-  const withHealth = () => signIn(CODE, CALLBACK, { health: 'yes' });
 
-  it('are refused without the opt-in, before calling Garmin', async () => {
-    const token = await signIn();
-    for (const [name, args] of [['get_recovery', week], ['get_fitness', {}]] as const) {
-      const result = await callTool(token, name, args);
-      expect(result.isError).toBe(true);
-      expect(result.content[0].text).toMatch(/has not shared/);
-    }
-    expect(garmin).not.toHaveBeenCalled();
-  });
-
-  it('asks for the opt-in with an unticked box', async () => {
+  it('are named on the consent page', async () => {
     const body = await (await send(await authorizeUrl())).text();
-    expect(body).toMatch(/<input type="checkbox" name="health" value="yes">/);
+    for (const item of ['sleep', 'heart rate variability', 'stress', 'personal records']) {
+      expect(body).toContain(item);
+    }
   });
 
   it('get_recovery merges every source by day', async () => {
@@ -552,7 +543,7 @@ describe('recovery and fitness', () => {
         { calendarDate: '2026-07-02', score: 90, recoveryTime: 600, recoveryTimeChangePhrase: 'REACHED_ZERO' },
       ],
     });
-    const { text } = (await callTool(await withHealth(), 'get_recovery', week)).content[0];
+    const { text } = (await callTool(await signIn(), 'get_recovery', week)).content[0];
     expect(JSON.parse(text)).toEqual({
       days: [
         {
@@ -575,7 +566,7 @@ describe('recovery and fitness', () => {
   });
 
   it('get_recovery names what failed, and fails outright only when everything did', async () => {
-    const token = await withHealth();
+    const token = await signIn();
     garminAnswers({ '/stats/stress/': [{ calendarDate: '2026-07-01', values: { overallStressLevel: 30 } }] });
     expect(JSON.parse((await callTool(token, 'get_recovery', week)).content[0].text)).toEqual({
       days: [{ date: '2026-07-01', stress: 30 }],
@@ -588,7 +579,7 @@ describe('recovery and fitness', () => {
   });
 
   it('get_recovery allows 28 days and no more', async () => {
-    const token = await withHealth();
+    const token = await signIn();
     garmin.mockImplementation(async () => Response.json([]));
     const ask = (to: string) => callTool(token, 'get_recovery', { from: '2026-07-01', to });
     expect((await ask('2026-07-28')).isError).toBeFalsy();
@@ -624,7 +615,7 @@ describe('recovery and fitness', () => {
         { typeId: 12, value: 40000 },
       ],
     });
-    const { text } = (await callTool(await withHealth(), 'get_fitness', {})).content[0];
+    const { text } = (await callTool(await signIn(), 'get_fitness', {})).content[0];
     expect(JSON.parse(text)).toEqual({
       vo2Max: 51.3,
       trainingStatus: { status: 'PRODUCTIVE_3', acuteLoad: 400, loadRatioStatus: 'OPTIMAL' },
@@ -725,11 +716,11 @@ describe('shaping Garmin data', () => {
     expect(summarizeWeeks(runs, 'monday').map((w) => w.weekStarting)).toEqual(['2026-06-29', '2026-07-06']);
   });
 
-  it('omits missing or zero metrics and doubles single-leg cadence', () => {
-    const run = JSON.parse(JSON.stringify(toRun(rawRun({ averageHR: 0, averageRunCadence: 85 }))));
+  it('omits missing or zero metrics and leaves a walking cadence alone', () => {
+    const run = JSON.parse(JSON.stringify(toRun(rawRun({ averageHR: 0, averageRunCadence: 118 }))));
     expect(run).not.toHaveProperty('avgHeartRate');
     expect(run).not.toHaveProperty('avgPowerWatts');
-    expect(run.avgCadenceSpm).toBe(170);
+    expect(run.avgCadenceSpm).toBe(118);
   });
 
   it('survives unexpected shapes', () => {

@@ -30,12 +30,6 @@ export function pacePerKm(meters: number, seconds: number): string | undefined {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
-/** Same single-leg rule as the TCX parser: under 120 means one foot. */
-function cadence(source: Json): number | undefined {
-  const v = metric(source, 'averageRunningCadenceInStepsPerMinute', 'averageRunCadence');
-  return round(v !== undefined && v < 120 ? v * 2 : v);
-}
-
 /** Metrics common to a run and a lap. Undefined keys vanish in JSON. */
 function metrics(source: Json) {
   const meters = metric(source, 'distance') ?? 0;
@@ -46,7 +40,9 @@ function metrics(source: Json) {
     pacePerKm: pacePerKm(meters, seconds),
     avgHeartRate: round(metric(source, 'averageHR')),
     maxHeartRate: round(metric(source, 'maxHR')),
-    avgCadenceSpm: cadence(source),
+    // Already both feet, unlike TCX: doubling low values here turned walking laps
+    // of 118 into 236.
+    avgCadenceSpm: round(metric(source, 'averageRunningCadenceInStepsPerMinute', 'averageRunCadence')),
     avgPowerWatts: round(metric(source, 'avgPower', 'averagePower')),
     ascentMeters: round(metric(source, 'elevationGain')),
     descentMeters: round(metric(source, 'elevationLoss')),
@@ -207,12 +203,8 @@ async function fetchRun(tokens: GarminTokens, activityId: string) {
 const date = (description: string) => z.iso.date().describe(`${description} (YYYY-MM-DD)`);
 const READ_ONLY = { readOnlyHint: true, openWorldHint: true } as const;
 
-/** One server per request, bound to one user's link code and what they agreed to share. */
-export function createGarminMcpServer(
-  kv: KVNamespace,
-  linkCode: string,
-  healthAllowed: boolean,
-): McpServer {
+/** One server per request, bound to one user's link code. */
+export function createGarminMcpServer(kv: KVNamespace, linkCode: string): McpServer {
   const server = new McpServer(
     { name: 'fain-coach-garmin', version: '1.0.0' },
     {
@@ -243,20 +235,6 @@ export function createGarminMcpServer(
       return { isError: true, content: [{ type: 'text' as const, text }] };
     }
   }
-
-  /** The tools stay listed without the opt-in, so the assistant can say how to enable them. */
-  const respondWithHealth = (work: (tokens: GarminTokens) => Promise<unknown>) =>
-    respond((tokens) => {
-      if (!healthAllowed) {
-        throw new GarminError(
-          403,
-          'health_not_shared',
-          'The user has not shared recovery and fitness data. To share it, they can disconnect ' +
-            'and reconnect this connector, and tick the recovery and fitness box on the FAIN Coach page.',
-        );
-      }
-      return work(tokens);
-    });
 
   server.registerTool(
     'list_runs',
@@ -318,7 +296,7 @@ export function createGarminMcpServer(
       annotations: READ_ONLY,
     },
     ({ from, to }) =>
-      respondWithHealth((tokens) => {
+      respond((tokens) => {
         // Both ends are included, so 28 days is a difference of 27.
         assertRange(from, to, MAX_RECOVERY_DAYS - 1);
         return fetchRecovery(tokens, from, to);
@@ -335,7 +313,7 @@ export function createGarminMcpServer(
       inputSchema: z.object({}),
       annotations: READ_ONLY,
     },
-    () => respondWithHealth(fetchFitness),
+    () => respond(fetchFitness),
   );
 
   return server;

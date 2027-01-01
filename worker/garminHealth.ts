@@ -1,6 +1,6 @@
 /**
- * Recovery and fitness data for the MCP tools. More sensitive than runs, so the
- * tools that use this require the user's separate opt-in on the consent page.
+ * Recovery and fitness data for the MCP tools. More sensitive than runs: when
+ * adding a field here, name it on the consent page too.
  *
  * Every output field is picked by name (see the whitelist rule in mcpTools.ts).
  */
