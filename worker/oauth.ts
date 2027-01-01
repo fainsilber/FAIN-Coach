@@ -28,9 +28,6 @@ const THIRTY_DAYS = 30 * 86_400;
 
 interface GrantProps {
   linkCode: string;
-  /** Opted in to sharing recovery and fitness data. Absent on grants made before
-   * the choice existed: those users agreed to runs only. */
-  health?: boolean;
 }
 
 /**
@@ -124,7 +121,7 @@ async function submitConsent(request: Request, env: Env, oauth: OAuthHelpers) {
     userId: await userIdFor(linkCode),
     metadata: {},
     scope: [SCOPE],
-    props: { linkCode, health: form.get('health') === 'yes' } satisfies GrantProps,
+    props: { linkCode } satisfies GrantProps,
   });
   approved.headers.set('Location', redirectTo);
   return new Response(null, { status: 302, headers: approved.headers });
@@ -176,10 +173,9 @@ const mcpHandler = {
         { status: 429, headers: { 'Retry-After': '60' } },
       );
     }
-    return createMcpHandler(
-      () => createGarminMcpServer(env.GARMIN_LINKS!, props.linkCode, props.health === true),
-      { maxRequestBodySize: 64 * 1024 },
-    ).fetch(request);
+    return createMcpHandler(() => createGarminMcpServer(env.GARMIN_LINKS!, props.linkCode), {
+      maxRequestBodySize: 64 * 1024,
+    }).fetch(request);
   },
 };
 

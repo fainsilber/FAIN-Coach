@@ -31,11 +31,7 @@ claude mcp add --transport http fain-coach https://coach.fainsilber.co.il/mcp
 Then run `/mcp` inside Claude Code and choose to authenticate.
 
 Each way, a FAIN Coach page opens. Check who is asking, paste your link code
-there, and press Allow. **Never paste the code into a chat.** To share sleep and other
-recovery data too, tick the box on that page.
-
-**Connected before this box existed?** Your connection shares runs only. Disconnect and
-reconnect the connector in your assistant to add the rest.
+there, and press Allow. **Never paste the code into a chat.**
 
 ## What the assistant can do
 
@@ -44,10 +40,10 @@ reconnect the connector in your assistant to add the rest.
 | `list_runs` | Runs in a date range (up to 366 days) |
 | `get_run` | One run, lap by lap, with time in heart rate zones, weather and shoes |
 | `get_training_summary` | Weekly totals |
-| `get_recovery` * | Day by day (up to 28 days): sleep, HRV, resting heart rate, stress, Body Battery, training readiness |
-| `get_fitness` * | VO2 max, training status and load, race predictions, heart rate zones, personal records |
+| `get_recovery` | Day by day (up to 28 days): sleep, HRV, resting heart rate, stress, Body Battery, training readiness |
+| `get_fitness` | VO2 max, training status and load, race predictions, heart rate zones, personal records |
 
-\* Only if you ticked **Also share recovery and fitness data**. What appears depends on your watch.
+What appears depends on your watch.
 
 All read-only. The assistant sees dates, run names (Garmin often puts a town in them),
 distance, pace, heart rate, cadence, power, elevation, running form, training effect and
