@@ -14,6 +14,7 @@ import { z } from 'zod';
 import { DEFAULT_WEEK_START, groupByWeek, type WeekStart } from '../src/lib/week';
 import { garminGet, GarminError, loadLink } from './garminClient';
 import { fetchFitness, fetchRecovery } from './garminHealth';
+import { fetchShoes, gearName } from './garminShoes';
 import { arr, cleanText, garminJson, gather, metric, obj, orNothing, reading, round, type Json } from './garminJson';
 import { isRunning, toActivitySummary, type GarminTokens } from './garminTokens';
 
@@ -123,7 +124,7 @@ export function toWeather(raw: unknown) {
 }
 
 export function toGear(raw: unknown): string[] | undefined {
-  const names = arr(raw).flatMap((g) => cleanText(g.displayName) ?? cleanText(g.customMakeModel) ?? []);
+  const names = arr(raw).flatMap((g) => gearName(g) ?? []);
   return names.length > 0 ? names : undefined;
 }
 
@@ -314,6 +315,20 @@ export function createGarminMcpServer(kv: KVNamespace, linkCode: string): McpSer
       annotations: READ_ONLY,
     },
     () => respond(fetchFitness),
+  );
+
+  server.registerTool(
+    'get_shoes',
+    {
+      title: 'Shoe wear',
+      description:
+        'Distance covered by each pair of shoes in use, and how much is left before the limit the ' +
+        'user set in Garmin. Use it to say when to replace them. Without a limit, running shoes ' +
+        'typically last 500-800 km. Retired pairs are left out.',
+      inputSchema: z.object({}),
+      annotations: READ_ONLY,
+    },
+    () => respond(fetchShoes),
   );
 
   return server;

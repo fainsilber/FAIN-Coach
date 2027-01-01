@@ -42,6 +42,7 @@ there, and press Allow. **Never paste the code into a chat.**
 | `get_training_summary` | Weekly totals |
 | `get_recovery` | Day by day (up to 28 days): sleep, HRV, resting heart rate, stress, Body Battery, training readiness |
 | `get_fitness` | VO2 max, training status and load, race predictions, heart rate zones, personal records |
+| `get_shoes` | Distance on each pair in use, and what is left before the limit set in Garmin |
 
 What appears depends on your watch.
 
