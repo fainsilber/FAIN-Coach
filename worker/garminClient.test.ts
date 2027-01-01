@@ -95,6 +95,7 @@ describe('garminGet', () => {
     [401, 401, 'garmin_unauthorized'],
     [403, 401, 'garmin_unauthorized'],
     [429, 429, 'garmin_rate_limited'],
+    [404, 502, 'garmin_not_found'],
     [500, 502, 'garmin_error'],
   ])('maps Garmin %i to %i %s', async (upstream, status, code) => {
     garmin.mockResolvedValueOnce(new Response('', { status: upstream }));
