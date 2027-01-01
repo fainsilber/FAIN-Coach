@@ -716,11 +716,11 @@ describe('shaping Garmin data', () => {
     expect(summarizeWeeks(runs, 'monday').map((w) => w.weekStarting)).toEqual(['2026-06-29', '2026-07-06']);
   });
 
-  it('omits missing or zero metrics and doubles single-leg cadence', () => {
-    const run = JSON.parse(JSON.stringify(toRun(rawRun({ averageHR: 0, averageRunCadence: 85 }))));
+  it('omits missing or zero metrics and leaves a walking cadence alone', () => {
+    const run = JSON.parse(JSON.stringify(toRun(rawRun({ averageHR: 0, averageRunCadence: 118 }))));
     expect(run).not.toHaveProperty('avgHeartRate');
     expect(run).not.toHaveProperty('avgPowerWatts');
-    expect(run.avgCadenceSpm).toBe(170);
+    expect(run.avgCadenceSpm).toBe(118);
   });
 
   it('survives unexpected shapes', () => {

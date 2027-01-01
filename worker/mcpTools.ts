@@ -30,12 +30,6 @@ export function pacePerKm(meters: number, seconds: number): string | undefined {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
-/** Same single-leg rule as the TCX parser: under 120 means one foot. */
-function cadence(source: Json): number | undefined {
-  const v = metric(source, 'averageRunningCadenceInStepsPerMinute', 'averageRunCadence');
-  return round(v !== undefined && v < 120 ? v * 2 : v);
-}
-
 /** Metrics common to a run and a lap. Undefined keys vanish in JSON. */
 function metrics(source: Json) {
   const meters = metric(source, 'distance') ?? 0;
@@ -46,7 +40,9 @@ function metrics(source: Json) {
     pacePerKm: pacePerKm(meters, seconds),
     avgHeartRate: round(metric(source, 'averageHR')),
     maxHeartRate: round(metric(source, 'maxHR')),
-    avgCadenceSpm: cadence(source),
+    // Already both feet, unlike TCX: doubling low values here turned walking laps
+    // of 118 into 236.
+    avgCadenceSpm: round(metric(source, 'averageRunningCadenceInStepsPerMinute', 'averageRunCadence')),
     avgPowerWatts: round(metric(source, 'avgPower', 'averagePower')),
     ascentMeters: round(metric(source, 'elevationGain')),
     descentMeters: round(metric(source, 'elevationLoss')),

@@ -48,7 +48,7 @@ Vite + React 18 + TypeScript (SPA, static hosting) · Tailwind CSS v4 (`@tailwin
 - **No trackpoint storage.** The parser aggregates to laps and discards the time series.
 - **Optional metrics stay optional.** HR/cadence/power absent from a file *or left blank in manual entry* → the key is omitted, never 0, and never mentioned in prompts (enforced by only listing present metrics in summaries, not by trusting the model).
 - **Runs record their `source`.** `'manual'` runs are self-reported, and `summarizeRun` says so — an estimated heart rate shouldn't be treated as telemetry. Absent `source` means `'tcx'` (pre-Sprint-8 records).
-- Cadence < 120 in TCX is single-leg → ×2 to get SPM.
+- Cadence < 120 in TCX is single-leg → ×2 to get SPM. TCX only: Garmin's JSON (the MCP tools) already counts both feet.
 - Post-run chat context ≤ 1,000 tokens (chars/4 heuristic); plan generation ~4k.
 - One global chat thread — no per-run threads.
 - Coach responses use the 3-step layout (Big Picture / Telemetry Breakdown / Next Step) **only when reviewing a shared run**. General questions and comments ("my knee hurts") get a natural conversational reply — don't force the structure. Injury/pain comments: advise caution, suggest professional help, never diagnose.
